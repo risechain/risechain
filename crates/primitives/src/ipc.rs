@@ -49,6 +49,9 @@ pub enum RiseIpcRequest {
     GetPendingNonce(#[bincode(with_serde)] Address),
     /// Submit a raw transaction and wait for the receipt.
     SubmitRawTx(#[bincode(with_serde)] Bytes),
+    /// Submit raw transactions in order, so one sender's consecutive nonces each follow the
+    /// previous one into the mempool, and wait for all the receipts.
+    SubmitRawTxs(#[bincode(with_serde)] Vec<Bytes>),
 }
 
 /// Successful response frames emitted over IPC.
@@ -60,6 +63,9 @@ pub enum RiseIpcResponse {
     PendingNonce(u64),
     /// The receipt for a successful transaction submission.
     Receipt(RiseIpcReceipt),
+    /// One result per transaction of a batch submission, in request order. A rejected
+    /// transaction carries the server's error message and does not fail the whole request.
+    Receipts(Vec<Result<RiseIpcReceipt, String>>),
 }
 
 /// Wire-level reply returned by the IPC server for each request: either a
@@ -190,6 +196,20 @@ impl RiseIpcClient {
     ) -> Result<RiseIpcReceipt, RiseIpcClientError> {
         match self.send(RiseIpcRequest::SubmitRawTx(raw_tx)).await? {
             RiseIpcResponse::Receipt(receipt) => Ok(receipt),
+            resp => Err(RiseIpcClientError::UnexpectedResponse(resp)),
+        }
+    }
+
+    /// Submit raw transactions in one request and wait for all of their results, returned in the
+    /// order of `raw_txs`. The IPC timeout bounds the batch as a whole.
+    pub async fn submit_raw_txs(
+        &mut self,
+        raw_txs: Vec<Bytes>,
+    ) -> Result<Vec<Result<RiseIpcReceipt, String>>, RiseIpcClientError> {
+        let count = raw_txs.len();
+        match self.send(RiseIpcRequest::SubmitRawTxs(raw_txs)).await? {
+            // Callers pair results with transactions by position, so the count must match.
+            RiseIpcResponse::Receipts(results) if results.len() == count => Ok(results),
             resp => Err(RiseIpcClientError::UnexpectedResponse(resp)),
         }
     }
